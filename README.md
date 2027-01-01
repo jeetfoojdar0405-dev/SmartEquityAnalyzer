@@ -27,5 +27,5 @@ An end-to-end equity analysis pipeline combining **SQL (SQLite)**, **Python (pan
 - Simplified equity bridge omits minority interest, non-operating investments, and balance-sheet changes after Sep 30, 2026.
 
 ## Dashboard Preview
-![Power BI Investment Command Center](screenshots/command_center.png)
+![Power BI Investment Command Center](Screenshots/command_center.png)
 
