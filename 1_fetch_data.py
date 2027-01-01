@@ -7,7 +7,7 @@ ticker = "RELIANCE.NS"
 print(f"Downloading data for {ticker}...")
 
 # 2. Download historical data (2023 to 2026)
-df = yf.download(ticker, start="2023-01-01", end="2026-12-31")
+df = yf.download(ticker, start="2023-01-01")
 
 # Clean up the index so 'Date' is a normal column
 df.reset_index(inplace=True)
