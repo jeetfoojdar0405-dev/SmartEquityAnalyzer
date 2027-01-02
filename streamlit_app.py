@@ -12,6 +12,7 @@ st.set_page_config(
 )
 
 DATA_DIR = Path(__file__).resolve().parent / "powerbi_data"
+SIGNAL_COLORS = {"BUY": "#16a34a", "HOLD": "#d97706", "SELL": "#dc2626"}
 
 
 @st.cache_data(ttl=600)
@@ -21,6 +22,7 @@ def load_predictions() -> pd.DataFrame:
     numeric_cols = [
         "Open", "High", "Low", "Close", "Volume",
         "Daily_Return", "MA_20", "MA_50", "Volatility_20",
+        "Buy_Probability",
     ]
     for col in numeric_cols:
         if col in df.columns:
@@ -56,7 +58,11 @@ if not isinstance(date_range, (list, tuple)) or len(date_range) != 2:
     st.info("Select both a start date and an end date in the sidebar to view the dashboard.")
     st.stop()
 
-signal_options = sorted(pred_df["Signal"].dropna().unique().tolist())
+signal_order = ["BUY", "HOLD", "SELL"]
+available_signals = [s for s in signal_order if s in pred_df["Signal"].dropna().unique()]
+extra_signals = sorted(set(pred_df["Signal"].dropna().unique()) - set(available_signals))
+signal_options = available_signals + extra_signals
+
 selected_signals = st.sidebar.multiselect(
     "Signal",
     options=signal_options,
@@ -77,14 +83,20 @@ if filtered.empty:
 # KPI cards
 latest_row = filtered.iloc[-1]
 buy_share = (filtered["Signal"] == "BUY").mean() * 100
+has_prob = "Buy_Probability" in filtered.columns and pd.notna(latest_row["Buy_Probability"])
 base_dcf = 1017.54
 implied_upside = (base_dcf / latest_row["Close"] - 1) * 100
 
-col1, col2, col3, col4 = st.columns(4)
+col1, col2, col3, col4, col5 = st.columns(5)
 col1.metric("Latest Close", f"₹{latest_row['Close']:,.2f}", help=f"As of {latest_row['Date'].strftime('%Y-%m-%d')}")
 col2.metric("Latest Signal", str(latest_row["Signal"]))
-col3.metric("BUY Signal %", f"{buy_share:.2f}%")
-col4.metric("Trading Days", f"{len(filtered):,}")
+col3.metric(
+    "Up-Day Probability",
+    f"{latest_row['Buy_Probability'] * 100:.1f}%" if has_prob else "N/A",
+    help="Random Forest probability of next-day close > today's close (≥55% BUY, ≤45% SELL, else HOLD).",
+)
+col4.metric("BUY Signal %", f"{buy_share:.2f}%")
+col5.metric("Trading Days", f"{len(filtered):,}")
 
 st.caption(
     f"Showing filtered data through **{latest_row['Date'].strftime('%Y-%m-%d')}** "
@@ -117,11 +129,62 @@ fig_price.update_layout(
     title="Price, Moving Averages (20D/50D) & Volume",
     hovermode="x unified",
     legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-    height=430,
+    height=420,
 )
 fig_price.update_yaxes(title_text="Volume", secondary_y=False)
 fig_price.update_yaxes(title_text="Price (INR)", secondary_y=True)
 st.plotly_chart(fig_price, width="stretch")
+
+# Middle row: Up-Day Probability + Signal Distribution
+mid_left, mid_right = st.columns([1.4, 1])
+
+with mid_left:
+    if "Buy_Probability" in filtered.columns:
+        fig_prob = go.Figure()
+        fig_prob.add_trace(
+            go.Scatter(
+                x=filtered["Date"],
+                y=filtered["Buy_Probability"] * 100,
+                name="Up-Day Prob (%)",
+                mode="lines",
+            )
+        )
+        fig_prob.add_hline(y=55, line_dash="dash", line_color="#16a34a", annotation_text="BUY ≥ 55%")
+        fig_prob.add_hline(y=45, line_dash="dash", line_color="#dc2626", annotation_text="SELL ≤ 45%")
+        fig_prob.update_layout(
+            title="Model Up-Day Probability & Signal Thresholds",
+            hovermode="x unified",
+            yaxis_title="Probability (%)",
+            yaxis_range=[0, 100],
+            height=340,
+        )
+        st.plotly_chart(fig_prob, width="stretch")
+
+with mid_right:
+    counts = (
+        filtered["Signal"]
+        .value_counts()
+        .reindex([s for s in signal_options if s in filtered["Signal"].unique()])
+        .dropna()
+    )
+    pcts = counts / len(filtered) * 100
+    fig_sig = go.Figure(
+        go.Bar(
+            x=counts.index,
+            y=counts.values,
+            marker_color=[SIGNAL_COLORS.get(s, "#64748b") for s in counts.index],
+            text=[f"{int(c)} ({p:.1f}%)" for c, p in zip(counts.values, pcts.values)],
+            textposition="outside",
+        )
+    )
+    fig_sig.update_layout(
+        title="Signal Distribution (Selected Range)",
+        yaxis_title="Trading Days",
+        yaxis_range=[0, max(counts.values) * 1.18],
+        height=340,
+        margin=dict(t=50, b=40),
+    )
+    st.plotly_chart(fig_sig, width="stretch")
 
 # Bottom row: Volatility + Financials table
 left, right = st.columns([1.15, 1])
@@ -141,7 +204,7 @@ with left:
         title="20-Day Rolling Volatility",
         hovermode="x unified",
         yaxis_title="Volatility (Std Dev of Returns)",
-        height=360,
+        height=340,
     )
     st.plotly_chart(fig_vol, width="stretch")
 
@@ -153,8 +216,10 @@ st.divider()
 st.subheader("Static Valuation Reference (Excel DCF Model)")
 st.markdown(
     f"- **Base Case (10% g, 11% WACC, 5% tg):** ₹{base_dcf:,.2f} "
-    f"(`{implied_upside:+.1f}%` vs. selected latest close)  \n"
+    f"(`{implied_upside:+.2f}%` vs. selected latest close)  \n"
     "- **Scenario Range (Bear / Base / Bull):** ₹554.52 / ₹1,017.54 / ₹2,096.50  \n"
     "- **Assumptions:** FY26 Base FCF ₹69,197 Cr; Q2 FY27 Net Debt ₹1,17,140 Cr "
-    "(simplified equity bridge; see `Reliance_DCF_Model.xlsx` and `README.md`)."
+    "(simplified equity bridge; see `Reliance_DCF_Model.xlsx` and `README.md`).  \n"
+    "- **Note:** In-sample `predict_proba` scores on training rows tend toward sharper "
+    "probabilities, leaving fewer days in the `HOLD` band (45%–55%)."
 )
