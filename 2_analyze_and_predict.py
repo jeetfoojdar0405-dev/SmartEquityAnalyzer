@@ -56,17 +56,30 @@ predictions = model.predict(X_test)
 accuracy = accuracy_score(y_test, predictions)
 print(f"Model Accuracy on recent data: {accuracy * 100:.2f}%")
 
-# Predict on the entire dataset so we can plot signals in Power BI
+# Predict on the entire dataset so we can plot 3 signals in Power BI
 df_model["ML_Prediction"] = model.predict(X)
-df_model["Signal"] = df_model["ML_Prediction"].map({1: "BUY", 0: "HOLD/SELL"})
+df_model["Buy_Probability"] = model.predict_proba(X)[:, 1]
+
+def assign_signal(prob):
+    if prob >= 0.55:
+        return "BUY"
+    elif prob <= 0.45:
+        return "SELL"
+    else:
+        return "HOLD"
+
+df_model["Signal"] = df_model["Buy_Probability"].apply(assign_signal)
 
 # 5. Save the enriched table back to SQLite for Power BI
 df_model.to_sql("Predictions", conn, if_exists="replace", index=False)
 conn.close()
 
-# Show the latest signal in the terminal
+# Show the latest signal and breakdown in the terminal
 latest = df_model.iloc[-1]
 print(f"\nLatest Date: {latest['Date'].date()}")
 print(f"Latest Close Price: {latest['Close']:.2f}")
+print(f"Up-Day Probability: {latest['Buy_Probability'] * 100:.1f}%")
 print(f"AI Signal for Next Day: {latest['Signal']}")
+print("\nSignal Counts:")
+print(df_model["Signal"].value_counts())
 print("\nSuccess! Enriched data saved to 'Predictions' table in equity_data.db.")
